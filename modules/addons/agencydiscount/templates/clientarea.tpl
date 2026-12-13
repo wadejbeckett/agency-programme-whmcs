@@ -27,6 +27,7 @@
                         <dt class="col-sm-6">{$text.spend|escape}</dt><dd class="col-sm-6">{$spend|escape}</dd>
                         <dt class="col-sm-6">{$text.next_invoice|escape}</dt><dd class="col-sm-6">{$nextInvoiceText|escape}</dd>
                         <dt class="col-sm-6">{$savedLabel|escape}</dt><dd class="col-sm-6">{$savedThisYear|escape}</dd>
+                        {if $freeSite}<dt class="col-sm-6">{$text.free_site|escape}</dt><dd class="col-sm-6">{$freeSite|escape}</dd>{/if}
                     </dl>
                 </div>
             </div>

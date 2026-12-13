@@ -11,11 +11,13 @@ use AgencyDiscount\Admin\Page;
 
 /**
  * The "Agency discount" field on the admin client profile: approval (with who approved and when),
- * note, start date and a one-line summary of the stored spend and tier. The live figures are on the
+ * note, start date, the free base plan site (while that part is on) and a one-line summary of the
+ * stored spend and tier. The live figures are on the
  * summary card of the same client record and on the agency detail page. The field names are part
  * of the saved form and must not change.
  *
  * @phpstan-import-type AgencyRow from Repository
+ * @phpstan-import-type ServiceItem from SpendReport
  */
 final class ProfileTab
 {
@@ -24,6 +26,7 @@ final class ProfileTab
     public const FIELD_APPROVED = 'agencydiscount_approved';
     public const FIELD_NOTE = 'agencydiscount_note';
     public const FIELD_EFFECTIVE_FROM = 'agencydiscount_effective_from';
+    public const FIELD_FREE_SERVICE = 'agencydiscount_free_service';
     private const NOTE_MAX = 255;
 
     public function __construct(private readonly Module $module)
@@ -47,6 +50,7 @@ final class ProfileTab
             . Html::e($row['note'] ?? '') . '"></div>'
             . '<div>' . Html::e(Page::lang('profile_starts')) . ' <input type="date" name="' . self::FIELD_EFFECTIVE_FROM . '" class="form-control input-150" value="'
             . Html::e($row['effectiveFrom'] ?? '') . '"><div class="text-muted small">' . Html::e(Page::lang('profile_starts_help')) . '</div></div>'
+            . $this->freeServiceField($clientId)
             . '<div class="text-muted">' . Html::e(self::summary($row)) . '</div>';
 
         return [self::LABEL => $fields];
@@ -61,6 +65,7 @@ final class ProfileTab
         $approved = ($request[self::FIELD_APPROVED] ?? '') === '1';
         $note = self::truncate(trim(self::str($request[self::FIELD_NOTE] ?? '')));
         $now = $this->module->clock->now()->format('Y-m-d H:i:s');
+        $this->saveFreeService($clientId, $request, $actor, $now);
 
         $existing = $this->module->repo->agency($clientId);
         $row = $existing ?? self::blank($clientId, $now);
@@ -120,6 +125,81 @@ final class ProfileTab
         if ($approved && !$wasApproved) {
             $this->module->recalculator()->recalculate($clientId, $actor);
         }
+    }
+
+    /** The free base plan site select: one of the client's counted sites, or none. '' while the part is off. */
+    private function freeServiceField(int $clientId): string
+    {
+        $plan = $this->module->freeBasePlan();
+        if (!$plan->isOn()) {
+            return '';
+        }
+        $chosen = $plan->serviceId($clientId);
+        $options = '<option value="">' . Html::e(Page::lang('profile_free_none')) . '</option>';
+        $listed = false;
+        foreach ($this->freeServiceChoices($clientId) as $id => $service) {
+            $options .= '<option value="' . $id . '"' . ($id === $chosen ? ' selected' : '') . '>' . Html::e(self::siteName($service) . ' (' . $service['name'] . ')') . '</option>';
+            $listed = $listed || $id === $chosen;
+        }
+        if ($chosen !== null && !$listed) {
+            // Kept selected, so saving the profile does not clear a choice whose service no longer counts.
+            $options .= '<option value="' . $chosen . '" selected>' . Html::e(sprintf(Page::lang('profile_free_unlisted'), $chosen)) . '</option>';
+        }
+        return '<div>' . Html::e(Page::lang('profile_free')) . ' <select name="' . self::FIELD_FREE_SERVICE . '" class="form-control select-inline">' . $options . '</select>'
+            . '<div class="text-muted small">' . Html::e(Page::lang('profile_free_help')) . '</div></div>';
+    }
+
+    /**
+     * Stores a changed free base plan site. Only one of the client's own counted sites, or none, is
+     * taken; any other value changes nothing.
+     *
+     * @param array<string,mixed> $request
+     */
+    private function saveFreeService(int $clientId, array $request, string $actor, string $now): void
+    {
+        $plan = $this->module->freeBasePlan();
+        if (!$plan->isOn() || !array_key_exists(self::FIELD_FREE_SERVICE, $request)) {
+            return;
+        }
+        $raw = trim(self::str($request[self::FIELD_FREE_SERVICE]));
+        $current = $plan->serviceId($clientId);
+        $choices = $this->freeServiceChoices($clientId);
+        $chosen = preg_match('/^\d{1,9}$/', $raw) === 1 ? (int) $raw : null;
+        if ($chosen === $current || ($raw !== '' && ($chosen === null || !isset($choices[$chosen])))) {
+            return;
+        }
+        $this->module->repo->saveFreeBaseService($clientId, $chosen, $now);
+        $this->log($clientId, 'free_plan_changed', ['from' => $current, 'to' => $chosen, 'domain' => $chosen === null ? null : self::siteName($choices[$chosen])], $actor, $now);
+        if ($this->module->repo->agency($clientId)['approved'] ?? false) {
+            $this->module->recalculator()->recalculate($clientId, $actor); // the stored spend and tier follow the new choice
+        }
+    }
+
+    /**
+     * The client's sites that can be its free base plan site: its counted services, as the discount
+     * sees them. A pending new order is left out: its first invoice is made with the order, and may
+     * be for part of a period.
+     *
+     * @return array<int, ServiceItem>
+     */
+    private function freeServiceChoices(int $clientId): array
+    {
+        try {
+            $report = $this->module->spend()->forClient($clientId);
+        } catch (ClientNotFound) {
+            return [];
+        }
+        $choices = [];
+        foreach ($report->services as $service) {
+            $choices[$service['id']] = $service;
+        }
+        return $choices;
+    }
+
+    /** @param ServiceItem $service */
+    private static function siteName(array $service): string
+    {
+        return $service['domain'] === '' ? 'service ' . $service['id'] : $service['domain'];
     }
 
     /** @param AgencyRow|null $row */

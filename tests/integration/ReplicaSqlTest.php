@@ -58,6 +58,7 @@ final class ReplicaSqlTest extends TestCase
             'INDEX_EXISTS' => ['tbladdonmodules', 'PRIMARY'],
             'COLUMN_EXISTS' => ['tbladdonmodules', 'setting'],
             'ADMIN_ROLE' => [$this->scalar('SELECT MIN(id) FROM tbladmins')],
+            'PRODUCT_PRICE' => [$this->scalar("SELECT relid FROM tblpricing WHERE type = 'product' ORDER BY id LIMIT 1"), $this->scalar("SELECT currency FROM tblpricing WHERE type = 'product' ORDER BY id LIMIT 1")],
         ];
 
         $sql = new \ReflectionClass(Sql::class);

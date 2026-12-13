@@ -114,6 +114,8 @@ final class Fixtures
             'activity_log' => 'on',
             'stack_with_promotions' => '',
             'new_orders' => 'on',
+            // the free base plan part is off unless a test sets a product (FreeBasePlanTest)
+            'free_base_product' => '',
             // WHMCS's own addon access list: role ids the addon is open to
             'access' => '1,2',
         ];

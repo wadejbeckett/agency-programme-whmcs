@@ -14,6 +14,7 @@ use AgencyDiscount\ConfigException;
 use AgencyDiscount\Module;
 use AgencyDiscount\Money;
 use AgencyDiscount\Repository;
+use AgencyDiscount\Schema;
 use AgencyDiscount\SpendCalculator;
 use AgencyDiscount\SpendReport;
 use AgencyDiscount\Tiers;
@@ -99,9 +100,9 @@ final class SettingsTab
         if ($action === self::ACTION_MODE) {
             $notice = $this->switchMode(Config::yesNo($post['dry_run'] ?? '', true), $actor);
         } elseif ($copyTo !== null) {
-            [$form, $notice, $problems] = $this->copyTiers(SettingsForm::fromPost($post), $copyTo);
+            [$form, $notice, $problems] = $this->copyTiers(SettingsForm::fromPost($post, $this->repo->settings()), $copyTo);
         } elseif ($action === self::ACTION_PREVIEW || $action === self::ACTION_SAVE) {
-            $form = SettingsForm::fromPost($post);
+            $form = SettingsForm::fromPost($post, $this->repo->settings());
             try {
                 $config = $form->validate($this->dryRun, $this->repo->settings());
                 if ($action === self::ACTION_SAVE) {
@@ -162,6 +163,10 @@ final class SettingsTab
     {
         $settings = $form->toSettings();
         $settings['tiers'] = $config->tiers->toJson();
+        if ($settings['free_base_product'] !== '') {
+            // WHMCS runs the 0.4.0 upgrade only when its Addon Modules page is opened; the part must not be on without its table.
+            Schema::ensureFreePlans($this->repo);
+        }
         $stored = $this->repo->settings();
         if (!isset($stored['dry_run'])) {
             $settings['dry_run'] = $this->dryRun ? 'on' : '';
@@ -479,7 +484,23 @@ final class SettingsTab
                 . Html::e(Page::lang('switch_' . $key)) . '</label> <span class="text-muted">' . Html::e(Page::lang('switch_' . $key . '_help')) . '</span></div>';
         }
         $example = Config::renderDescription($form->description, self::EXAMPLE_PERCENT, self::EXAMPLE_COUNT);
+        // Product names repeat across groups (a hidden group can hold a second product of the same name), so each carries its group.
+        $groupNames = array_column($this->repo->productGroups(), 'name', 'id');
+        $products = '<option value="">' . Html::e(Page::lang('free_base_product_none')) . '</option>';
+        $listed = false;
+        foreach ($this->repo->products() as $product) {
+            $group = $groupNames[$product['groupId']] ?? sprintf(Page::lang('group_unknown'), $product['groupId']);
+            $products .= '<option value="' . $product['id'] . '"' . ($product['id'] === $form->freeBaseProductId ? ' selected' : '') . '>' . Html::e($product['name'] . ' (' . $group . ')') . '</option>';
+            $listed = $listed || $product['id'] === $form->freeBaseProductId;
+        }
+        if ($form->freeBaseProductId !== null && !$listed) {
+            $products .= '<option value="' . $form->freeBaseProductId . '" selected>' . Html::e(sprintf(Page::lang('free_base_product_unlisted'), $form->freeBaseProductId)) . '</option>';
+        }
         return '<h4>' . Html::e(Page::lang('behaviour')) . '</h4>' . $switches
+            . '<div class="form-group"><label for="agencydiscount-free-base">' . Html::e(Page::lang('free_base_product')) . '</label>'
+            . self::problemList($problems, 'free_base_product:')
+            . '<select id="agencydiscount-free-base" name="free_base_product" class="form-control">' . $products . '</select>'
+            . '<p class="help-block">' . Html::e(Page::lang('free_base_product_help')) . '</p></div>'
             . '<div class="form-group"><label for="agencydiscount-description">' . Html::e(Page::lang('description')) . '</label>'
             . self::problemList($problems, 'description:')
             . '<input type="text" id="agencydiscount-description" name="description" class="form-control" value="' . Html::e($form->description) . '">'
