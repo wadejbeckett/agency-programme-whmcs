@@ -31,6 +31,8 @@ final class Sql
     /** One row when the current database's table has a column of that name. */
     public const COLUMN_EXISTS = 'SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1';
     public const ADMIN_ROLE = 'SELECT roleid FROM tbladmins WHERE id = ?';
+    /** A product's prices in one currency, one column per recurring cycle (WHMCS's own pricing table). */
+    public const PRODUCT_PRICE = 'SELECT monthly, quarterly, semiannually, annually, biennially, triennially FROM tblpricing WHERE type = \'product\' AND relid = ? AND currency = ?';
     /** Only records whose discount line is still on the invoice, on an invoice that is not cancelled or refunded. */
     /**
      * "Saved in <year>": applied (not dry-run) records written since the date, whose discount line
@@ -82,6 +84,7 @@ final class Sql
             'INDEX_EXISTS' => ['1'],
             'COLUMN_EXISTS' => ['1'],
             'ADMIN_ROLE' => ['roleid'],
+            'PRODUCT_PRICE' => ['monthly', 'quarterly', 'semiannually', 'annually', 'biennially', 'triennially'],
             'APPLIED_DISCOUNT_TOTAL' => ['total'],
             'CLIENT_INVOICE_RECORDS' => ['invoice_id', 'line', 'client_id', 'item_id', 'taxed', 'tier_index', 'percent', 'base', 'amount', 'dry_run', 'created_at', 'invoice_status', 'item_present', 'line_invoice_id'],
             'CLAIM_INVOICE' => [],

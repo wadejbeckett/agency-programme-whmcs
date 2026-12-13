@@ -45,7 +45,7 @@ function agencydiscount_config(): array
         'fields' => [
             'activity_log' => ['FriendlyName' => 'Write to activity log', 'Type' => 'yesno', 'Default' => 'yes', 'Description' => 'Also record applied discounts and tier changes in the WHMCS activity log. Settings and mode changes are always recorded.'],
             'log_retention_months' => ['FriendlyName' => 'Change log retention (months)', 'Type' => 'text', 'Size' => '5', 'Default' => $d['log_retention_months'], 'Description' => 'Change log entries older than this are removed by the daily cron. 0 keeps the log forever. Invoice records and approvals are never removed by this.'],
-            'delete_data' => ['FriendlyName' => 'Delete module data on deactivate', 'Type' => 'yesno', 'Description' => 'The tables with the agency approvals, the change log and the invoice records are removed on deactivate only when this is ticked.'],
+            'delete_data' => ['FriendlyName' => 'Delete module data on deactivate', 'Type' => 'yesno', 'Description' => 'The tables with the agency approvals, the change log, the invoice records and the free base plan choices are removed on deactivate only when this is ticked.'],
         ],
     ];
 }
@@ -73,7 +73,7 @@ function agencydiscount_deactivate(): array
         // Only an explicit yes deletes: a missing row (WHMCS may remove the settings first) or an unexpected value keeps the data.
         $settings = (new CapsuleRepository())->settings();
         if (!Config::yesNo($settings['delete_data'] ?? '', false)) {
-            return ['status' => 'success', 'description' => 'Agency Programme deactivated. Its tables (approvals, change log, invoice records) were kept; tick "Delete module data on deactivate" first to remove them. Discount lines on issued invoices are unchanged.'];
+            return ['status' => 'success', 'description' => 'Agency Programme deactivated. Its tables (approvals, change log, invoice records, free base plan choices) were kept; tick "Delete module data on deactivate" first to remove them. Discount lines on issued invoices are unchanged.'];
         }
         Schema::uninstall(new CapsuleRepository());
         return ['status' => 'success', 'description' => 'Agency Programme deactivated and its tables removed. Discount lines on issued invoices are unchanged; no service price was ever altered.'];

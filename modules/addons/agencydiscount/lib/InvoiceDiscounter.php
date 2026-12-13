@@ -16,6 +16,8 @@ final class InvoiceDiscounter
 {
     public const ITEM_TYPE = 'AgencyDiscount';
 
+    private readonly FreeBasePlan $freePlan;
+
     public function __construct(
         private readonly Repository $repo,
         private readonly Config $config,
@@ -23,6 +25,7 @@ final class InvoiceDiscounter
         private readonly Clock $clock,
         private readonly ActivityLog $activity,
     ) {
+        $this->freePlan = new FreeBasePlan($repo, $config);
     }
 
     /**
@@ -52,6 +55,189 @@ final class InvoiceDiscounter
         $report = $this->recalculator->recalculate($clientId, $actor);
         $items = $this->repo->invoiceItems($invoiceId);
 
+        // The agency's free base plan site: its hosting line less the base plan's price. The discount
+        // below only sees what that and the site's own promotion leave of the line (the free line is
+        // at most the line less the promotion; a promotion that took the whole line leaves nothing).
+        $free = $this->freeLine($invoiceId, $clientId, $report, $items, $actor);
+        if ($free !== null) {
+            $items[$free['index']]['amount'] = bcsub(bcadd($items[$free['index']]['amount'], $free['promotion'], 2), $free['line']['amount'] ?? '0.00', 2);
+            if ($free['line'] === null) {
+                $free = null;
+            }
+        }
+
+        $discount = $this->discountLines($invoice, $agency, $report, $items, $source);
+        if ($discount['skip'] !== null && $free === null) {
+            [$event, $skipDetail] = $discount['skip'];
+            $this->log($clientId, $invoiceId, $event, $skipDetail, $actor);
+            return DiscountOutcome::skipped($event);
+        }
+        $lines = $discount['lines'];
+        $tier = $discount['tier'];
+
+        // A group whose discount rounds to nothing gets no line, so its amounts are not in the base either.
+        $base = Money::sum(...array_column($lines, 'base'));
+        $amount = Money::sum(...array_column($lines, 'amount'));
+        $counted = array_sum(array_column($lines, 'countedLines'));
+        $detail = [
+            'base' => $base,
+            'amount' => $amount,
+            'percent' => $lines === [] ? null : $tier?->percent,
+            'tierIndex' => $lines === [] ? null : $tier?->index,
+            'countedLines' => $counted,
+            'pendingLines' => $discount['pendingLines'],
+            'pendingSpend' => $discount['pendingSpend'],
+        ];
+        if (count($lines) === 1) {
+            $detail['description'] = $lines[0]['description'];
+        }
+        if ($free !== null) {
+            $detail['freePlan'] = $free['line']['amount'];
+            $detail['freeService'] = $free['serviceId'];
+            if ($discount['skip'] !== null) {
+                $detail['discountSkipped'] = $discount['skip'][0]; // why this invoice got the free line alone
+            }
+        }
+        $detail['source'] = $source;
+        $now = $this->clock->now()->format('Y-m-d H:i:s');
+        $freeLine = $free['line'] ?? null;
+        $allLines = $freeLine === null ? $lines : [...$lines, $freeLine];
+        $percent = $lines === [] ? null : $tier?->percent;
+
+        if ($this->config->dryRun || $forceDryRun) {
+            if (!$forceDryRun) {
+                foreach ($allLines as $n => $line) {
+                    $this->saveRecord($invoiceId, $n, $clientId, $line, $tier, true, $now);
+                }
+            }
+            $this->log($clientId, $invoiceId, 'dry_run', $detail + self::linesDetail($lines) + ['forced' => $forceDryRun], $actor);
+            return new DiscountOutcome(DiscountOutcome::DRY_RUN, 'dry_run', $base, $amount, $percent, $counted, null, $lines, $freeLine);
+        }
+
+        foreach ($this->repo->invoiceItems($invoiceId) as $item) {
+            if ($item['type'] === self::ITEM_TYPE) {
+                $this->log($clientId, $invoiceId, 'already_processed', ['existingLine' => true], $actor);
+                return DiscountOutcome::skipped('already_processed');
+            }
+        }
+        // Claim, discount lines and their records commit together: a failed insert rolls the claim back,
+        // so the invoice is not left with a placeholder record that blocks a later attempt. The failure
+        // is then written to the change log as apply_failed, after the module's own transaction (or
+        // savepoint) has rolled back, so the Overview can list the invoice with a Retry button; the
+        // exception still reaches the caller, and a failing log write never replaces it.
+        try {
+            $written = $this->applyLines($invoiceId, $clientId, $allLines, $tier, $invoice, $now);
+        } catch (\Throwable $e) {
+            try {
+                $this->log($clientId, $invoiceId, 'apply_failed', $detail + ['message' => $e->getMessage(), 'error' => get_class($e), 'lineCount' => count($allLines)], $actor);
+            } catch (\Throwable) {
+                // The connection may be gone: the original failure is the one to report.
+            }
+            throw $e;
+        }
+        if ($written === null) {
+            $this->log($clientId, $invoiceId, 'already_processed', ['claimed' => false], $actor);
+            return DiscountOutcome::skipped('already_processed');
+        }
+        $lines = array_slice($written, 0, count($lines));
+        $freeWritten = $freeLine === null ? null : $written[count($lines)];
+        $itemIds = array_map(static fn (array $line): int => (int) $line['itemId'], $written);
+        $applied = $detail + self::linesDetail($lines);
+        if (count($lines) === 1) {
+            $applied['itemId'] = $itemIds[0];
+        }
+        if ($freeLine !== null) {
+            $applied['freePlanItemId'] = $itemIds[count($lines)];
+        }
+        $this->log($clientId, $invoiceId, 'applied', $applied, $actor);
+        if ($this->config->activityLog) {
+            if ($lines !== [] && $tier !== null) {
+                $discountIds = array_slice($itemIds, 0, count($lines));
+                $this->activity->log(sprintf(
+                    'Agency Discount: %s%% (%s %s) added to invoice #%d as %s %s',
+                    Money::formatPercent($tier->percent),
+                    $report->currency,
+                    $amount,
+                    $invoiceId,
+                    count($discountIds) === 1 ? 'line' : 'lines',
+                    implode(' and ', $discountIds),
+                ), $clientId);
+            }
+            if ($freeLine !== null) {
+                $this->activity->log(sprintf(
+                    'Agency Discount: free base plan (%s %s) added to invoice #%d as line %d',
+                    $report->currency,
+                    $freeLine['amount'],
+                    $invoiceId,
+                    $itemIds[count($lines)],
+                ), $clientId);
+            }
+        }
+        return new DiscountOutcome(DiscountOutcome::APPLIED, 'applied', $base, $amount, $percent, $counted, $itemIds[0], $lines, $freeWritten);
+    }
+
+    /**
+     * The free base plan line for the agency's chosen site when this invoice bills that site's own
+     * hosting (the first positive Hosting line for it), with the index of that line in $items; null
+     * otherwise. The site's status does not matter (a suspended site keeps its line), and a promotion
+     * on the site leaves the free line at most what the promotion did not take off: when that is
+     * nothing, 'line' is null. A site whose cycle the base plan has no price for bills in full and is
+     * logged.
+     *
+     * @param list<array{id:int, type:string, relId:int, description:string, amount:string, taxed:int}> $items
+     * @return array{index:int, serviceId:int, promotion:string, line:array{taxed:int, base:string, amount:string, countedLines:int, description:string, itemId:?int}|null}|null
+     */
+    private function freeLine(int $invoiceId, int $clientId, SpendReport $report, array $items, string $actor): ?array
+    {
+        $service = $this->freePlan->service($clientId);
+        $client = $this->repo->client($clientId);
+        if ($service === null || $client === null) {
+            return null;
+        }
+        $serviceId = $service['id'];
+        $promotion = '0.00';
+        foreach ($items as $item) {
+            if ($item['type'] === 'PromoHosting' && $item['relId'] === $serviceId) {
+                $promotion = bcadd($promotion, $item['amount'], 2); // negative: what the promotion takes off
+            }
+        }
+        foreach ($items as $index => $item) {
+            if ($item['type'] !== 'Hosting' || $item['relId'] !== $serviceId || !Money::isPositive($item['amount'])) {
+                continue;
+            }
+            $credit = $this->freePlan->credit($client['currencyId'], $service['billingCycle'], bcadd($item['amount'], $promotion, 2));
+            if ($credit === null) {
+                $this->log($clientId, $invoiceId, 'free_plan_no_price', ['serviceId' => $serviceId, 'domain' => $service['domain'], 'billingCycle' => $service['billingCycle'], 'currency' => $report->currency], $actor);
+                return null;
+            }
+            if (!Money::isPositive($credit)) {
+                return ['index' => $index, 'serviceId' => $serviceId, 'promotion' => $promotion, 'line' => null];
+            }
+            return ['index' => $index, 'serviceId' => $serviceId, 'promotion' => $promotion, 'line' => [
+                'taxed' => $item['taxed'] === 1 ? 1 : 0,
+                'base' => $credit,
+                'amount' => $credit,
+                'countedLines' => 0,
+                'description' => FreeBasePlan::description($service['domain'], $service['productName']),
+                'itemId' => null,
+            ]];
+        }
+        return null;
+    }
+
+    /**
+     * The percentage discount lines for the invoice's qualifying lines, or the reason there are none
+     * ('skip': the change-log event and its detail).
+     *
+     * @param array{id:int, clientId:int, status:string, dueDate:?string, paymentMethod:string} $invoice
+     * @param array{effectiveFrom:?string} $agency
+     * @param list<array{id:int, type:string, relId:int, description:string, amount:string, taxed:int}> $items
+     * @return array{lines: list<array{taxed:int, base:string, amount:string, countedLines:int, description:string, itemId:?int}>, tier: ?Tier, pendingLines: int, pendingSpend: string, skip: array{0:string, 1:array<string,mixed>}|null}
+     */
+    private function discountLines(array $invoice, array $agency, SpendReport $report, array $items, string $source): array
+    {
+        $none = static fn (string $event, array $detail, ?Tier $tier = null, string $pendingSpend = '0.00'): array => ['lines' => [], 'tier' => $tier, 'pendingLines' => 0, 'pendingSpend' => $pendingSpend, 'skip' => [$event, $detail]];
+
         // A new order is invoiced while its items are still Pending, outside the counted spend. With
         // "Discount new orders" on, the pending qualifying items billed on this invoice join the
         // discount base, and their monthly equivalent joins the spend the tier is chosen on, so a
@@ -71,13 +257,12 @@ final class InvoiceDiscounter
             ? $report->tier
             : $this->config->tiers->tierFor($report->currency, Money::sum($report->monthlySpend, $pendingSpend));
         if ($tier === null) {
-            $this->log($clientId, $invoiceId, 'no_tier', [
+            return $none('no_tier', [
                 'spend' => $report->monthlySpend,
                 'pendingSpend' => $pendingSpend,
                 'currency' => $report->currency,
                 'currencyHasTiers' => $report->currencyHasTiers,
-            ], $actor);
-            return DiscountOutcome::skipped('no_tier');
+            ], null, $pendingSpend);
         }
 
         // The start date is compared with the invoice's due date (the day the billed period starts),
@@ -86,13 +271,12 @@ final class InvoiceDiscounter
         $dueDate = $invoice['dueDate'];
         $effectiveFrom = $agency['effectiveFrom'];
         if ($effectiveFrom !== null && substr($dueDate ?? $today, 0, 10) < substr($effectiveFrom, 0, 10)) {
-            $this->log($clientId, $invoiceId, 'not_yet_effective', [
+            return $none('not_yet_effective', [
                 'effectiveFrom' => $effectiveFrom,
                 'dueDate' => $dueDate,
                 'today' => $today,
                 'source' => $source,
-            ], $actor);
-            return DiscountOutcome::skipped('not_yet_effective');
+            ], $tier, $pendingSpend);
         }
 
         // A promotion only reduced this invoice when it carries a PromoHosting line for the service;
@@ -128,8 +312,7 @@ final class InvoiceDiscounter
             }
         }
         if ($qualifying === []) {
-            $this->log($clientId, $invoiceId, 'no_qualifying_lines', ['itemTypes' => array_column($items, 'type')], $actor);
-            return DiscountOutcome::skipped('no_qualifying_lines');
+            return $none('no_qualifying_lines', ['itemTypes' => array_column($items, 'type')], $tier, $pendingSpend);
         }
 
         // One discount line per tax treatment, untaxed first; an invoice whose qualifying lines share
@@ -156,81 +339,9 @@ final class InvoiceDiscounter
             ];
         }
         if ($lines === []) {
-            $this->log($clientId, $invoiceId, 'zero_amount', ['base' => Money::sum(...array_column($qualifying, 'amount')), 'percent' => $tier->percent], $actor);
-            return DiscountOutcome::skipped('zero_amount');
+            return $none('zero_amount', ['base' => Money::sum(...array_column($qualifying, 'amount')), 'percent' => $tier->percent], $tier, $pendingSpend);
         }
-        // A group whose discount rounds to nothing gets no line, so its amounts are not in the base either.
-        $base = Money::sum(...array_column($lines, 'base'));
-        $amount = Money::sum(...array_column($lines, 'amount'));
-        $counted = array_sum(array_column($lines, 'countedLines'));
-        $detail = [
-            'base' => $base,
-            'amount' => $amount,
-            'percent' => $tier->percent,
-            'tierIndex' => $tier->index,
-            'countedLines' => $counted,
-            'pendingLines' => $pendingLines,
-            'pendingSpend' => $pendingSpend,
-        ];
-        if (count($lines) === 1) {
-            $detail['description'] = $lines[0]['description'];
-        }
-        $detail['source'] = $source;
-        $now = $this->clock->now()->format('Y-m-d H:i:s');
-
-        if ($this->config->dryRun || $forceDryRun) {
-            if (!$forceDryRun) {
-                foreach ($lines as $n => $line) {
-                    $this->saveRecord($invoiceId, $n, $clientId, $line, $tier, true, $now);
-                }
-            }
-            $this->log($clientId, $invoiceId, 'dry_run', $detail + self::linesDetail($lines) + ['forced' => $forceDryRun], $actor);
-            return new DiscountOutcome(DiscountOutcome::DRY_RUN, 'dry_run', $base, $amount, $tier->percent, $counted, null, $lines);
-        }
-
-        foreach ($this->repo->invoiceItems($invoiceId) as $item) {
-            if ($item['type'] === self::ITEM_TYPE) {
-                $this->log($clientId, $invoiceId, 'already_processed', ['existingLine' => true], $actor);
-                return DiscountOutcome::skipped('already_processed');
-            }
-        }
-        // Claim, discount lines and their records commit together: a failed insert rolls the claim back,
-        // so the invoice is not left with a placeholder record that blocks a later attempt. The failure
-        // is then written to the change log as apply_failed, after the module's own transaction (or
-        // savepoint) has rolled back, so the Overview can list the invoice with a Retry button; the
-        // exception still reaches the caller, and a failing log write never replaces it.
-        try {
-            $lines = $this->applyLines($invoiceId, $clientId, $lines, $tier, $invoice, $now);
-        } catch (\Throwable $e) {
-            try {
-                $this->log($clientId, $invoiceId, 'apply_failed', $detail + ['message' => $e->getMessage(), 'error' => get_class($e), 'lineCount' => count($lines)], $actor);
-            } catch (\Throwable) {
-                // The connection may be gone: the original failure is the one to report.
-            }
-            throw $e;
-        }
-        if ($lines === null) {
-            $this->log($clientId, $invoiceId, 'already_processed', ['claimed' => false], $actor);
-            return DiscountOutcome::skipped('already_processed');
-        }
-        $itemIds = array_map(static fn (array $line): int => (int) $line['itemId'], $lines);
-        $applied = $detail + self::linesDetail($lines);
-        if (count($lines) === 1) {
-            $applied['itemId'] = $itemIds[0];
-        }
-        $this->log($clientId, $invoiceId, 'applied', $applied, $actor);
-        if ($this->config->activityLog) {
-            $this->activity->log(sprintf(
-                'Agency Discount: %s%% (%s %s) added to invoice #%d as %s %s',
-                Money::formatPercent($tier->percent),
-                $report->currency,
-                $amount,
-                $invoiceId,
-                count($itemIds) === 1 ? 'line' : 'lines',
-                implode(' and ', $itemIds),
-            ), $clientId);
-        }
-        return new DiscountOutcome(DiscountOutcome::APPLIED, 'applied', $base, $amount, $tier->percent, $counted, $itemIds[0], $lines);
+        return ['lines' => $lines, 'tier' => $tier, 'pendingLines' => $pendingLines, 'pendingSpend' => $pendingSpend, 'skip' => null];
     }
 
     /**
@@ -241,7 +352,7 @@ final class InvoiceDiscounter
      * @param array{id:int, clientId:int, status:string, dueDate:?string, paymentMethod:string} $invoice
      * @return list<array{taxed:int, base:string, amount:string, countedLines:int, description:string, itemId:?int}>|null
      */
-    private function applyLines(int $invoiceId, int $clientId, array $lines, Tier $tier, array $invoice, string $now): ?array
+    private function applyLines(int $invoiceId, int $clientId, array $lines, ?Tier $tier, array $invoice, string $now): ?array
     {
         return $this->repo->transaction(function () use ($invoiceId, $clientId, $lines, $tier, $invoice, $now): ?array {
             if (!$this->repo->claimInvoice($invoiceId, $clientId, $now)) {
@@ -278,16 +389,18 @@ final class InvoiceDiscounter
     }
 
     /** @param array{taxed:int, base:string, amount:string, countedLines:int, description:string, itemId:?int} $line */
-    private function saveRecord(int $invoiceId, int $n, int $clientId, array $line, Tier $tier, bool $dryRun, string $now): void
+    private function saveRecord(int $invoiceId, int $n, int $clientId, array $line, ?Tier $tier, bool $dryRun, string $now): void
     {
+        // The free base plan line is the only line that counts no qualifying line (freeLine()).
+        $free = $line['countedLines'] === 0;
         $this->repo->saveInvoiceRecord([
             'invoiceId' => $invoiceId,
             'line' => $n,
             'clientId' => $clientId,
             'itemId' => $line['itemId'],
             'taxed' => $line['taxed'] === 1,
-            'tierIndex' => $tier->index,
-            'percent' => $tier->percent,
+            'tierIndex' => $free ? FreeBasePlan::RECORD_TIER : ($tier->index ?? 0),
+            'percent' => $free ? FreeBasePlan::RECORD_PERCENT : ($tier->percent ?? '0.00'),
             'base' => $line['base'],
             'amount' => $line['amount'],
             'dryRun' => $dryRun,

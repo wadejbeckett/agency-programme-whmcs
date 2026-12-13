@@ -30,11 +30,18 @@ final class SpendCalculator
 
         // A qualifying item whose status counts is counted; one still Pending (a new order) is listed
         // separately. The two are exclusive, so adding Pending to the counted statuses moves the item.
+        // The agency's free base plan site counts only what is paid for it.
+        $freePlan = new FreeBasePlan($this->repo, $this->config);
+        $freeServiceId = $freePlan->serviceId($clientId);
+
         $services = [];
         $pendingServices = [];
         foreach ($this->repo->services($clientId) as $row) {
             if (!$this->config->countsProduct($row['productId'], $row['groupId'])) {
                 continue;
+            }
+            if ($row['id'] === $freeServiceId) {
+                $row['amount'] = bcsub($row['amount'], $freePlan->credit($client['currencyId'], $row['billingCycle'], $row['amount']) ?? '0.00', 2);
             }
             $counted = $this->config->countsStatus($row['status']);
             if (!$counted && $row['status'] !== self::PENDING) {

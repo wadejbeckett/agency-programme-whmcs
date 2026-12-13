@@ -194,8 +194,10 @@ final class OverviewTab
         // Five columns, each at most two lines at 1440 wide (a long client name may take two on its
         // own): the start state and the detail link sit under the tier badge, the amounts under the
         // invoice date; the recalculation time is the spend's tooltip and the line under the table.
+        $site = $this->module->freeBasePlan()->siteLabel($report->clientId);
         $cells = [
-            '<a href="clientssummary.php?userid=' . $report->clientId . '">' . Html::e($report->clientName) . '</a>',
+            '<a href="clientssummary.php?userid=' . $report->clientId . '">' . Html::e($report->clientName) . '</a>'
+                . ($site === null ? '' : '<br><small class="text-muted">' . Html::e(sprintf(Page::lang('overview_free_site'), $site)) . '</small>'),
             '<span class="agencydiscount-nowrap" title="' . Html::e(sprintf(Page::lang('recalculated_at'), $status->agency['calculatedAt'] ?? Page::lang('never'))) . '">'
                 . Html::e(Html::money($report->currency, $report->monthlySpend)) . '</span>',
             self::tierBadge($status)

@@ -22,6 +22,9 @@ final class CapsuleRepository implements Repository
     private const CLIENTS = 'mod_agencydiscount_clients';
     private const LOG = 'mod_agencydiscount_log';
     private const INVOICES = 'mod_agencydiscount_invoices';
+    private const FREE_PLANS = 'mod_agencydiscount_free_plans';
+    /** The tblpricing column of each recurring billing cycle. */
+    private const PRICE_COLUMNS = ['Monthly' => 'monthly', 'Quarterly' => 'quarterly', 'Semi-Annually' => 'semiannually', 'Annually' => 'annually', 'Biennially' => 'biennially', 'Triennially' => 'triennially'];
     private const SETTINGS = 'tbladdonmodules';
 
     /** From tbladdonmodules, HTML entities decoded. */
@@ -267,6 +270,31 @@ final class CapsuleRepository implements Repository
             'calculated_at' => $calculation['calculatedAt'],
             'updated_at' => $calculation['updatedAt'],
         ]);
+    }
+
+    public function freeBaseService(int $clientId): ?int
+    {
+        $row = Capsule::table(self::FREE_PLANS)->where('client_id', $clientId)->first();
+        return $row === null ? null : (int) ((object) $row)->service_id;
+    }
+
+    public function saveFreeBaseService(int $clientId, ?int $serviceId, string $updatedAt): void
+    {
+        if ($serviceId === null) {
+            Capsule::table(self::FREE_PLANS)->where('client_id', $clientId)->delete();
+            return;
+        }
+        Capsule::table(self::FREE_PLANS)->updateOrInsert(['client_id' => $clientId], ['service_id' => $serviceId, 'updated_at' => $updatedAt]);
+    }
+
+    public function productPrice(int $productId, int $currencyId, string $billingCycle): ?string
+    {
+        $column = self::PRICE_COLUMNS[$billingCycle] ?? null;
+        $row = $column === null ? null : (self::select(Sql::PRODUCT_PRICE, [$productId, $currencyId])[0] ?? null);
+        if ($row === null || !is_numeric($row->{$column}) || bccomp((string) $row->{$column}, '0', 2) < 0) {
+            return null;
+        }
+        return self::money($row->{$column});
     }
 
     public function log(array $event): void

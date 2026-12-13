@@ -8,6 +8,7 @@ namespace AgencyDiscount\Admin;
 
 use AgencyDiscount\AgencyStatus;
 use AgencyDiscount\ClientNotFound;
+use AgencyDiscount\FreeBasePlan;
 use AgencyDiscount\Module;
 use AgencyDiscount\Money;
 use AgencyDiscount\Repository;
@@ -65,6 +66,11 @@ final class AgencyTab
             [Page::lang('profile_note'), $agency['note'] === '' ? '<span class="text-muted">' . Html::e(Page::lang('agency_no_note')) . '</span>' : Html::e($agency['note'])],
             [Page::lang('agency_recalculated'), Html::e($agency['calculatedAt'] ?? Page::lang('never'))],
         ];
+        $plan = $this->module->freeBasePlan();
+        if ($plan->isOn()) {
+            $site = $plan->siteLabel($report->clientId);
+            $rows[] = [Page::lang('profile_free'), $site === null ? '<span class="text-muted">' . Html::e(Page::lang('profile_free_none')) . '</span>' : Html::e($site)];
+        }
         $body = '';
         foreach ($rows as [$label, $value]) {
             $body .= '<tr><th class="agencydiscount-detail-label">' . Html::e($label) . '</th><td>' . $value . '</td></tr>';
@@ -174,8 +180,8 @@ final class AgencyTab
                 '<a href="invoices.php?action=edit&amp;id=' . $record['invoiceId'] . '">' . $record['invoiceId'] . '</a>' . ($record['line'] === 0 ? '' : ' <small class="text-muted">' . Html::e(sprintf(Page::lang('agency_line_n'), $record['line'] + 1)) . '</small>')
                     . ($record['lineInvoiceId'] === null || $record['lineInvoiceId'] === $record['invoiceId'] ? '' : ' <small class="text-muted"><a href="invoices.php?action=edit&amp;id=' . $record['lineInvoiceId'] . '">' . Html::e(sprintf(Page::lang('agency_line_moved'), $record['lineInvoiceId'])) . '</a></small>'),
                 Html::e(substr($record['createdAt'], 0, 10)),
-                (string) $record['tierIndex'],
-                Html::e(Money::formatPercent($record['percent'])) . '%',
+                $record['tierIndex'] === FreeBasePlan::RECORD_TIER ? Html::e(Page::lang('agency_free_plan')) : (string) $record['tierIndex'],
+                $record['tierIndex'] === FreeBasePlan::RECORD_TIER ? '' : Html::e(Money::formatPercent($record['percent'])) . '%',
                 Html::e(Html::money($currency, $record['base'])),
                 Html::e(Html::money($currency, $record['amount'])),
                 Html::e(Page::lang($record['taxed'] ? 'agency_yes' : 'agency_no')),
