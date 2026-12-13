@@ -22,6 +22,7 @@ require_once __DIR__ . '/Repository.php';
 require_once __DIR__ . '/Schema.php';
 require_once __DIR__ . '/Upgrade.php';
 require_once __DIR__ . '/SpendReport.php';
+require_once __DIR__ . '/FreeBasePlan.php';
 require_once __DIR__ . '/SpendCalculator.php';
 require_once __DIR__ . '/Clock.php';
 require_once __DIR__ . '/SystemClock.php';

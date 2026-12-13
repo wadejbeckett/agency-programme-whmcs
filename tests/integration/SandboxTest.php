@@ -8,14 +8,17 @@ namespace AgencyDiscount\Tests\Integration;
 
 use AgencyDiscount\Admin\AgencyTab;
 use AgencyDiscount\Admin\Html;
+use AgencyDiscount\Admin\Page;
 use AgencyDiscount\CapsuleRepository;
 use AgencyDiscount\Config;
 use AgencyDiscount\Hooks;
 use AgencyDiscount\Module;
 use AgencyDiscount\Money;
 use AgencyDiscount\Schema;
+use AgencyDiscount\SystemClock;
 use AgencyDiscount\Tests\Support\WhmcsCalls;
 use AgencyDiscount\Upgrade;
+use AgencyDiscount\WhmcsActivityLog;
 use Illuminate\Database\Capsule\Manager;
 use PHPUnit\Framework\TestCase;
 
@@ -85,7 +88,7 @@ final class SandboxTest extends TestCase
 
     public function testModuleEntryPointsEndToEnd(): void
     {
-        // a. activate creates the three tables
+        // a. activate creates the module's tables
         self::assertSame('success', \agencydiscount_activate()['status']);
         self::assertSame(Schema::TABLES, array_values(array_filter(Schema::TABLES, fn (string $t): bool => $this->tableExists($t))));
 
@@ -563,6 +566,155 @@ final class SandboxTest extends TestCase
         self::assertSame(0, Manager::table('tblinvoiceitems')->whereIn('invoiceid', [$first, $second])->count());
         self::assertSame(0, Manager::table('tbladdonmodules')->where('module', self::MODULE)->count());
         self::assertSame(0, Manager::table('tblinvoices')->where('notes', self::TAG)->count());
+    }
+
+    /**
+     * The free base plan against the real schema, through Capsule: a Settings save that names the base
+     * plan product creates the table when the upgrade has not run, the base plan's price is read from
+     * WHMCS's own pricing, the profile hook stores, changes and clears the site, and InvoiceCreation
+     * adds the percentage line on what is left of the site's hosting line and the free line after it.
+     */
+    public function testFreeBasePlanEndToEnd(): void
+    {
+        self::assertSame('success', \agencydiscount_activate()['status']);
+        self::assertTrue($this->tableExists('mod_agencydiscount_free_plans'));
+
+        // a client with a monthly service whose own product has a monthly price in the client's
+        // currency (that product is the base plan here) and a second counted service, so the client
+        // still has spend, and a tier, once the first one is free
+        $service = Manager::table('tblhosting AS h')
+            ->join('tblclients AS c', 'c.id', '=', 'h.userid')
+            ->join('tblproducts AS p', 'p.id', '=', 'h.packageid')
+            ->join('tblcurrencies AS cu', 'cu.id', '=', 'c.currency')
+            ->join('tblpricing AS pr', static function ($join): void {
+                $join->on('pr.relid', '=', 'h.packageid')->on('pr.currency', '=', 'c.currency')->where('pr.type', '=', 'product');
+            })
+            ->where('h.domainstatus', 'Active')
+            ->where('h.billingcycle', 'Monthly')
+            ->where('h.amount', '>', 0)
+            ->where('h.promoid', 0)
+            ->where('h.domain', '<>', '')
+            ->where('pr.monthly', '>', 0)
+            ->whereExists(static function ($query): void {
+                $query->selectRaw('1')->from('tblhosting AS o')
+                    ->whereColumn('o.userid', 'h.userid')->whereColumn('o.id', '<>', 'h.id')
+                    ->where('o.domainstatus', 'Active')->where('o.billingcycle', 'Monthly')->where('o.amount', '>', 50)->where('o.promoid', 0);
+            })
+            ->orderBy('h.id')
+            ->select(['h.id', 'h.userid', 'h.packageid', 'h.domain', 'c.currency AS currency_id', 'cu.code', 'pr.monthly', 'pr.quarterly', 'pr.semiannually', 'pr.annually', 'pr.biennially', 'pr.triennially'])
+            ->first();
+        self::assertNotNull($service, 'the sandbox has no client with two active monthly services, one on a product with a monthly price');
+        $clientId = (int) $service->userid;
+        $serviceId = (int) $service->id;
+        $productId = (int) $service->packageid;
+        $currencyId = (int) $service->currency_id;
+        $currency = (string) $service->code;
+        $domain = (string) $service->domain;
+        $price = bcadd((string) $service->monthly, '0', 2);
+        $otherId = (int) Manager::table('tblhosting')->where('userid', $clientId)->where('id', '<>', $serviceId)
+            ->where('domainstatus', 'Active')->where('billingcycle', 'Monthly')->where('amount', '>', 50)->where('promoid', 0)->orderBy('id')->value('id');
+        $admin = Manager::table('tbladmins')->orderBy('id')->select(['id', 'roleid'])->first();
+        self::assertNotNull($admin, 'the sandbox has no admin');
+
+        $groupIds = array_map('intval', Manager::table('tblproductgroups')->orderBy('id')->pluck('id')->all());
+        Manager::table('tbladdonmodules')->where('module', self::MODULE)->delete();
+        $settings = [
+            'tiers' => '{"' . $currency . '":[{"above":1,"percent":10}]}',
+            'product_groups' => implode(',', $groupIds),
+            'products' => '',
+            'addons' => '',
+            'statuses' => 'Active',
+            'dry_run' => '',
+            'stack_with_promotions' => '',
+            'new_orders' => 'on',
+            'description' => 'Agency discount {percent}% on {count} qualifying {items}',
+            'delete_data' => '',
+            'activity_log' => 'on',
+            'access' => (string) (int) $admin->roleid,
+        ];
+        foreach ($settings as $setting => $value) {
+            Manager::table('tbladdonmodules')->insert(['module' => self::MODULE, 'setting' => $setting, 'value' => htmlspecialchars($value, ENT_QUOTES, 'UTF-8')]);
+        }
+        $repo = new CapsuleRepository();
+
+        // an install whose files are 0.4.0 but whose upgrade has not run yet: no free plans table. Naming
+        // the base plan product on the Settings tab creates the table before the setting is stored, and
+        // the upgrade from 0.3.0 then has nothing left to add.
+        Manager::connection()->statement('DROP TABLE mod_agencydiscount_free_plans');
+        self::assertFalse($repo->hasColumn('mod_agencydiscount_free_plans', 'service_id'));
+        $html = Page::forStoredSettings($repo, new SystemClock(), new WhmcsActivityLog())->render('addonmodules.php?module=' . self::MODULE, ['action' => 'settings'], [
+            'action' => 'settings_save',
+            'tiers' => [$currency => [['above' => '1', 'percent' => '10']]],
+            'product_groups' => array_map('strval', $groupIds),
+            'statuses' => ['Active'],
+            'new_orders' => 'on',
+            'description' => $settings['description'],
+            'free_base_product' => (string) $productId,
+        ], 'admin:' . (int) $admin->id, '');
+        self::assertStringNotContainsString('alert-danger', $html);
+        self::assertSame((string) $productId, $repo->settings()['free_base_product']);
+        self::assertTrue($this->tableExists('mod_agencydiscount_free_plans'));
+        self::assertTrue($repo->hasColumn('mod_agencydiscount_free_plans', 'service_id'));
+        self::assertSame([], Upgrade::run($repo, '0.3.0'));
+
+        // the base plan's price comes from WHMCS's own pricing; a cycle the product is not sold on has none
+        self::assertSame($price, $repo->productPrice($productId, $currencyId, 'Monthly'));
+        foreach (['Quarterly' => 'quarterly', 'Semi-Annually' => 'semiannually', 'Annually' => 'annually', 'Biennially' => 'biennially', 'Triennially' => 'triennially'] as $cycle => $column) {
+            $stored = (string) $service->{$column};
+            self::assertSame(bccomp($stored, '0', 2) < 0 ? null : bcadd($stored, '0', 2), $repo->productPrice($productId, $currencyId, $cycle), $cycle);
+        }
+        self::assertNull($repo->productPrice($productId, $currencyId, 'Free Account'));
+        self::assertNull($repo->productPrice(0, $currencyId, 'Monthly'));
+
+        // the profile save hook approves the agency and stores, changes and clears the site
+        \WHMCS\Session::$values['adminid'] = (int) $admin->id;
+        $save = static function (string $site) use ($clientId): void {
+            Hooks::reset();
+            Hooks::profileSave(['userid' => $clientId], ['agencydiscount_present' => '1', 'agencydiscount_approved' => '1', 'agencydiscount_note' => '', 'agencydiscount_free_service' => $site]);
+        };
+        self::assertNull($repo->freeBaseService($clientId));
+        $save((string) $otherId);
+        $this->assertNoHookError();
+        self::assertSame($otherId, $repo->freeBaseService($clientId));
+        $save((string) $serviceId);
+        self::assertSame($serviceId, $repo->freeBaseService($clientId));
+        self::assertSame(1, Manager::table('mod_agencydiscount_free_plans')->where('client_id', $clientId)->count());
+        $save('');
+        self::assertNull($repo->freeBaseService($clientId));
+        self::assertSame(0, Manager::table('mod_agencydiscount_free_plans')->where('client_id', $clientId)->count());
+        $save((string) $serviceId);
+        $this->assertNoHookError();
+        self::assertSame($serviceId, $repo->freeBaseService($clientId));
+        self::assertSame(4, count(array_filter($repo->logEntries($clientId, 20), static fn (array $entry): bool => $entry['event'] === 'free_plan_changed')));
+        $agency = $repo->agency($clientId);
+        self::assertNotNull($agency);
+        self::assertSame('10.00', $agency['tierPercent'], 'the second service keeps the client at the tier');
+
+        // an invoice billing the site 100.00 above the base plan's price: 10% of the 100.00 left, then the free line
+        $invoiceId = $this->insertInvoice($clientId, $serviceId, bcadd($price, '100.00', 2), $domain);
+        Hooks::reset();
+        Hooks::invoiceCreation(['invoiceid' => $invoiceId, 'source' => 'api', 'user' => 'system', 'status' => 'Unpaid']);
+        $this->assertNoHookError();
+        $lines = Manager::table('tblinvoiceitems')->where('invoiceid', $invoiceId)->where('type', 'AgencyDiscount')->orderBy('id')->get()->all();
+        self::assertCount(2, $lines);
+        self::assertSame('-10.00', bcadd((string) $lines[0]->amount, '0', 2));
+        self::assertSame('Agency discount 10% on 1 qualifying item', (string) $lines[0]->description);
+        self::assertSame(Money::negate($price), bcadd((string) $lines[1]->amount, '0', 2));
+        self::assertStringStartsWith('Agency free base plan: ' . $domain . ' (', (string) $lines[1]->description);
+        self::assertSame(self::PAYMENT_METHOD, (string) $lines[1]->paymentmethod);
+        self::assertSame('99.00', bcadd((string) Manager::table('tblinvoiceitems')->where('invoiceid', $invoiceId)->sum('amount'), '-90.00', 2), 'the site pays 100.00 less 10%, beside the 99.00 domain line');
+        $records = $repo->invoiceRecordLines($invoiceId);
+        self::assertCount(2, $records);
+        self::assertSame(['10.00', '100.00', '10.00', (int) $lines[0]->id], [$records[0]['percent'], $records[0]['base'], $records[0]['amount'], $records[0]['itemId']]);
+        self::assertSame([-1, '100.00', $price, (int) $lines[1]->id], [$records[1]['tierIndex'], $records[1]['percent'], $records[1]['amount'], $records[1]['itemId']]);
+        $applied = $repo->logEntries($clientId, 1)[0];
+        self::assertSame('applied', $applied['event']);
+        self::assertSame([$price, $serviceId], [$applied['detail']['freePlan'], $applied['detail']['freeService']]);
+
+        // the same invoice again: nothing more is added
+        Hooks::reset();
+        Hooks::invoiceCreation(['invoiceid' => $invoiceId, 'source' => 'api', 'user' => 'system', 'status' => 'Unpaid']);
+        self::assertSame(2, Manager::table('tblinvoiceitems')->where('invoiceid', $invoiceId)->where('type', 'AgencyDiscount')->count());
     }
 
     /** Inserts an Unpaid invoice tagged with TAG and dated today with a Hosting line for the service and a Domain line, supplying every NOT NULL column without a default. */
