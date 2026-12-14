@@ -13,9 +13,7 @@ use AgencyDiscount\Config;
 use AgencyDiscount\FrozenClock;
 use AgencyDiscount\Module;
 use AgencyDiscount\RecordingActivityLog;
-use AgencyDiscount\Schema;
 use AgencyDiscount\Tiers;
-use AgencyDiscount\Upgrade;
 use AgencyDiscount\Tests\Support\Fixtures;
 use PHPUnit\Framework\TestCase;
 
@@ -260,7 +258,6 @@ final class SettingsTabTest extends TestCase
             'activity_log' => 'on',
             'stack_with_promotions' => '',
             'new_orders' => 'on',
-            'free_base_product' => '',
             'access' => '1,2', // WHMCS's own access list is not the tab's to write
         ], $this->repo->settings);
 
@@ -282,59 +279,6 @@ final class SettingsTabTest extends TestCase
         self::assertSame([161], $config->productIds);
         self::assertFalse($config->deleteData, 'housekeeping rows are the Configure form\'s and untouched');
         self::assertTrue($config->activityLog);
-    }
-
-    public function testSavingABaseProductCreatesItsTableWhenTheUpgradeHasNotRun(): void
-    {
-        $this->render(['action' => 'settings_save'] + self::validPost());
-        self::assertSame([], $this->repo->executed, 'no base plan product, no statement');
-
-        $this->render(['action' => 'settings_save', 'free_base_product' => '113'] + self::validPost());
-        self::assertSame([Schema::createStatements()[3]], $this->repo->executed);
-        self::assertSame('113', $this->repo->settings['free_base_product']);
-
-        $this->render(['action' => 'settings_save', 'free_base_product' => '113', 'statuses' => ['Active', 'Suspended']] + self::validPost());
-        self::assertCount(1, $this->repo->executed, 'the table is there: a later save runs nothing');
-        self::assertSame([], Upgrade::run($this->repo, '0.3.0'), 'the upgrade finds the table and skips its step');
-        self::assertCount(1, $this->repo->executed);
-    }
-
-    public function testASaveWithoutTheBaseProductFieldKeepsTheStoredProduct(): void
-    {
-        $this->repo->settings['free_base_product'] = '113';
-        $this->repo->columns[] = 'mod_agencydiscount_free_plans.service_id';
-        $html = $this->render(['action' => 'settings_save', 'statuses' => ['Active', 'Suspended']] + self::validPost());
-        self::assertStringContainsString('Settings saved. Changed: statuses.', $html);
-        self::assertSame('113', $this->repo->settings['free_base_product']);
-        self::assertSame([], $this->repo->executed);
-
-        $html = $this->render(['action' => 'settings_save', 'free_base_product' => 'abc'] + self::validPost());
-        self::assertStringContainsString('&quot;abc&quot; is not a number', $html);
-        self::assertSame('113', $this->repo->settings['free_base_product'], 'nothing is saved');
-
-        // crafted posts: a list, and text the stored-list reader would take for nothing or for one id
-        foreach ([['113'], ',', '113,', ',113'] as $bad) {
-            $html = $this->render(['action' => 'settings_save', 'free_base_product' => $bad] + self::validPost());
-            self::assertStringContainsString('<li>free_base_product: ', $html, json_encode($bad, JSON_THROW_ON_ERROR));
-            self::assertSame('113', $this->repo->settings['free_base_product'], 'nothing is saved');
-        }
-        self::assertSame([], $this->repo->executed);
-    }
-
-    public function testTheBaseProductIsNotStoredWhenItsTableCannotBeCreated(): void
-    {
-        $this->repo = new class (Fixtures::data()) extends ArrayRepository {
-            public function execute(string $sql): void
-            {
-                throw new \RuntimeException('create failed');
-            }
-        };
-        $this->repo->settings = Fixtures::settings();
-        try {
-            $this->render(['action' => 'settings_save', 'free_base_product' => '113'] + self::validPost());
-        } catch (\RuntimeException) {
-        }
-        self::assertSame('', $this->repo->settings['free_base_product'] ?? '', 'the table comes before the setting');
     }
 
     public function testSaveWarnsAboutWhatWhmcsDoesNotHave(): void
@@ -363,7 +307,7 @@ final class SettingsTabTest extends TestCase
         $this->repo->settings = ['activity_log' => '', 'log_retention_months' => '24', 'delete_data' => 'on', 'access' => '1'];
         $page = $this->page();
         $html = $this->render(['action' => 'settings_save'] + self::validPost(), $page);
-        self::assertStringContainsString('Settings saved. Changed: tiers, product_groups, products, addons, statuses, new_orders, stack_with_promotions, description, free_base_product, dry_run.', $html);
+        self::assertStringContainsString('Settings saved. Changed: tiers, product_groups, products, addons, statuses, new_orders, stack_with_promotions, description, dry_run.', $html);
         self::assertSame('on', $this->repo->settings['dry_run'], 'the mode row is stored with its current value (dry-run, the default)');
         self::assertSame([], Config::fromSettings($this->repo->settings)->missingKeys);
         self::assertSame('on', $this->repo->settings['delete_data'], 'housekeeping rows are untouched');

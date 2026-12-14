@@ -17,7 +17,7 @@ use AgencyDiscount\Admin\Html;
 final class LogEntry
 {
     /** Every event the module writes, in the order the Change log's event filter offers them. */
-    public const EVENTS = ['approved', 'revoked', 'note_changed', 'effective_from_changed', 'effective_from_invalid', 'tier_changed', 'no_tier', 'applied', 'dry_run', 'already_processed', 'not_yet_effective', 'no_qualifying_lines', 'zero_amount', 'invoice_not_found', 'client_missing', 'recalculate_failed', 'settings_changed', 'mode_changed', 'log_pruned', 'apply_failed', 'free_plan_changed', 'free_plan_no_price'];
+    public const EVENTS = ['approved', 'revoked', 'note_changed', 'effective_from_changed', 'effective_from_invalid', 'tier_changed', 'no_tier', 'applied', 'dry_run', 'already_processed', 'not_yet_effective', 'no_qualifying_lines', 'zero_amount', 'invoice_not_found', 'client_missing', 'recalculate_failed', 'settings_changed', 'mode_changed', 'log_pruned', 'apply_failed'];
 
     /**
      * @param Entry $entry
@@ -42,14 +42,8 @@ final class LogEntry
                 . ' on monthly spend ' . self::money(self::str($d['currency'] ?? $currency), self::str($d['spend'] ?? '0')) . '.',
             'no_tier' => ucfirst($client) . ' has no tier: no tiers are configured for ' . self::str($d['currency'] ?? $currency)
                 . ' (monthly spend ' . self::money(self::str($d['currency'] ?? $currency), self::str($d['spend'] ?? '0')) . ').',
-            'applied' => ($d['percent'] ?? null) === null && isset($d['freePlan'])
-                ? 'Free base plan of ' . self::money($currency, self::str($d['freePlan'])) . ' added to ' . $invoice . ' for ' . $client . '.'
-                : 'Discount of ' . self::money($currency, self::str($d['amount'] ?? '0')) . ' (' . self::percent($d['percent'] ?? null) . ') added to ' . $invoice . ' for ' . $client . self::split($d, $currency) . self::freePlan($d, $currency) . '.',
-            'dry_run' => ($d['percent'] ?? null) === null && isset($d['freePlan'])
-                ? 'Dry run: free base plan of ' . self::money($currency, self::str($d['freePlan'])) . ' would have come off ' . $invoice . ' for ' . $client . '.'
-                : 'Dry run: ' . self::money($currency, self::str($d['amount'] ?? '0')) . ' (' . self::percent($d['percent'] ?? null) . ') would have come off ' . $invoice . ' for ' . $client . self::split($d, $currency) . self::freePlan($d, $currency) . '.',
-            'free_plan_changed' => 'Free base plan site for ' . $client . (($d['to'] ?? null) === null ? ' cleared' : ' set to ' . self::str($d['domain'] ?? '') . ' (service ' . self::str($d['to']) . ')') . ' by ' . $actor . '.',
-            'free_plan_no_price' => ucfirst($invoice) . ' for ' . $client . ': the free base plan has no ' . self::str($d['billingCycle'] ?? '') . ' price in ' . self::str($d['currency'] ?? $currency) . ', so ' . self::str($d['domain'] ?? '') . ' was billed in full.',
+            'applied' => 'Discount of ' . self::money($currency, self::str($d['amount'] ?? '0')) . ' (' . self::percent($d['percent'] ?? null) . ') added to ' . $invoice . ' for ' . $client . self::split($d, $currency) . '.',
+            'dry_run' => 'Dry run: ' . self::money($currency, self::str($d['amount'] ?? '0')) . ' (' . self::percent($d['percent'] ?? null) . ') would have come off ' . $invoice . ' for ' . $client . self::split($d, $currency) . '.',
             'already_processed' => ucfirst($invoice) . ' for ' . $client . ' was already handled; nothing changed.',
             'not_yet_effective' => ucfirst($invoice) . ' for ' . $client . ' is due before the discount start date ' . self::str($d['effectiveFrom'] ?? '') . '; no discount.',
             'no_qualifying_lines' => ucfirst($invoice) . ' for ' . $client . ' had no discountable lines.',
@@ -84,16 +78,6 @@ final class LogEntry
             }
         }
         return ', as ' . count($lines) . ' lines (' . implode(', ', $parts) . ')';
-    }
-
-    /**
-     * ", and the free base plan (X)" when the invoice also got the free base plan line; '' otherwise.
-     *
-     * @param array<string,mixed> $d
-     */
-    private static function freePlan(array $d, string $currency): string
-    {
-        return isset($d['freePlan']) ? ', and the free base plan (' . self::money($currency, self::str($d['freePlan'])) . ')' : '';
     }
 
     private static function tier(mixed $index, mixed $percent): string

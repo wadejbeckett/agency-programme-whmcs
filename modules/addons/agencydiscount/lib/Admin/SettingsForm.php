@@ -32,7 +32,7 @@ final class SettingsForm
     /** The yes/no settings on the form; dry_run is the mode card's, not the form's. */
     public const SWITCHES = ['new_orders', 'stack_with_promotions'];
     /** The stored keys this form writes. */
-    public const KEYS = ['tiers', 'product_groups', 'products', 'addons', 'statuses', 'new_orders', 'stack_with_promotions', 'description', 'free_base_product'];
+    public const KEYS = ['tiers', 'product_groups', 'products', 'addons', 'statuses', 'new_orders', 'stack_with_promotions', 'description'];
     /**
      * The currency keys given a pane: letters and digits only, so a key is safe in a field name and in
      * the row template's attributes. Any other key (a stored value from SQL or an import, a crafted
@@ -48,7 +48,6 @@ final class SettingsForm
      * @param list<string> $statuses
      * @param array<string, bool> $switches one of SWITCHES => on
      * @param string|null $unreadableTiers the stored tiers value when it is not a JSON object at all (fromSettings only), shown so the admin sees what a save replaces
-     * @param string|null $freeBaseProductRejected a posted free_base_product that is not a product id (fromPost only), kept so validation reports it
      */
     public function __construct(
         public readonly array $tiers,
@@ -59,8 +58,6 @@ final class SettingsForm
         public readonly array $switches,
         public readonly string $description,
         public readonly ?string $unreadableTiers = null,
-        public readonly ?int $freeBaseProductId = null,
-        public readonly ?string $freeBaseProductRejected = null,
     ) {
     }
 
@@ -80,8 +77,6 @@ final class SettingsForm
             $config->statuses,
             ['new_orders' => $config->newOrders, 'stack_with_promotions' => $config->stackWithPromotions],
             $config->descriptionTemplate,
-            null,
-            $config->freeBaseProductId,
         );
     }
 
@@ -138,27 +133,18 @@ final class SettingsForm
             $switches,
             trim($s['description']),
             $unreadable,
-            self::ids([$s['free_base_product']])[0] ?? null,
         );
     }
 
     /**
      * Field names: tiers[CODE][n][above], tiers[CODE][n][percent] (any n; a row with both blank is
      * dropped), product_groups[], products[], addons[], statuses[], the SWITCHES as "on" when ticked,
-     * description, and free_base_product (empty for none; a post without the field, as from a form
-     * rendered before 0.4.0, keeps the stored value). Anything that is not a string where one is
-     * expected is ignored.
+     * and description. Anything that is not a string where one is expected is ignored.
      *
      * @param array<string, mixed> $post
-     * @param array<string, mixed> $stored the stored settings
      */
-    public static function fromPost(array $post, array $stored = []): self
+    public static function fromPost(array $post): self
     {
-        $freeBase = $post['free_base_product'] ?? $stored['free_base_product'] ?? null;
-        // A posted list is not "none": it is kept as text that is no id, so validation reports it.
-        $freeBase = is_array($freeBase) ? 'Array' : trim(self::str($freeBase));
-        $freeBaseId = self::ids([$freeBase])[0] ?? null;
-
         $tiers = [];
         foreach (self::arr($post['tiers'] ?? null) as $code => $rows) {
             $code = (string) $code;
@@ -191,9 +177,6 @@ final class SettingsForm
             self::statuses($post['statuses'] ?? null),
             $switches,
             trim(self::str($post['description'] ?? null)),
-            null,
-            $freeBaseId,
-            $freeBase !== '' && $freeBaseId === null ? $freeBase : null,
         );
     }
 
@@ -206,7 +189,7 @@ final class SettingsForm
     {
         $tiers = $this->tiers;
         $tiers[$code] = $rows;
-        return new self($tiers, $this->groupIds, $this->productIds, $this->addonIds, $this->statuses, $this->switches, $this->description, $this->unreadableTiers, $this->freeBaseProductId, $this->freeBaseProductRejected);
+        return new self($tiers, $this->groupIds, $this->productIds, $this->addonIds, $this->statuses, $this->switches, $this->description, $this->unreadableTiers);
     }
 
     /**
@@ -229,7 +212,6 @@ final class SettingsForm
             $settings[$key] = ($this->switches[$key] ?? false) ? 'on' : '';
         }
         $settings['description'] = $this->description;
-        $settings['free_base_product'] = $this->freeBaseProductRejected ?? ($this->freeBaseProductId === null ? '' : (string) $this->freeBaseProductId);
         return $settings;
     }
 

@@ -11,18 +11,18 @@ use AgencyDiscount\Repository;
 
 /**
  * What a valid configuration refers to that WHMCS does not have: product group, product or add-on
- * ids WHMCS has no row for, the free base plan product, and tiers for a currency WHMCS does not have. Not errors (the engine
+ * ids WHMCS has no row for, and tiers for a currency WHMCS does not have. Not errors (the engine
  * runs without them, they just do nothing), so the Overview lists them under "Needs attention"
  * and the Settings tab lists them after a save, each pointing at the Settings tab where the id
  * or the currency can be removed.
  */
 final class ConfigWarnings
 {
-    /** @return list<string> one sentence per finding, in the order groups, products, add-ons, free base plan product, currencies */
+    /** @return list<string> one sentence per finding, in the order groups, products, add-ons, currencies */
     public static function texts(Repository $repo, Config $config): array
     {
         $texts = [];
-        foreach ([['group', 'product_groups', $config->productGroupIds], ['product', 'products', $config->productIds], ['addon', 'addons', $config->addonIds], ['product', 'free_base_product', array_filter([$config->freeBaseProductId])]] as [$kind, $key, $ids]) {
+        foreach ([['group', 'product_groups', $config->productGroupIds], ['product', 'products', $config->productIds], ['addon', 'addons', $config->addonIds]] as [$kind, $key, $ids]) {
             if ($ids === []) {
                 continue;
             }

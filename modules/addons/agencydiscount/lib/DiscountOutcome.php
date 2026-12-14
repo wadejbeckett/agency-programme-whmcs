@@ -15,7 +15,7 @@ final class DiscountOutcome
 
     /**
      * @param string  $status  one of the constants
-     * @param string  $reason  'applied' (a discount line, the free base plan line or both) | 'dry_run' | 'invoice_not_found' | 'already_processed' | 'not_approved' | 'no_tier' | 'not_yet_effective' | 'no_qualifying_lines' | 'zero_amount'
+     * @param string  $reason  'applied' | 'dry_run' | 'invoice_not_found' | 'already_processed' | 'not_approved' | 'no_tier' | 'not_yet_effective' | 'no_qualifying_lines' | 'zero_amount'
      * @param ?string $base    sum of qualifying lines, or null when skipped before computing
      * @param ?string $amount  positive discount amount, or null
      * @param ?string $percent '5.00' or null
@@ -23,9 +23,6 @@ final class DiscountOutcome
      * @param list<array{taxed:int, base:string, amount:string, countedLines:int, description:string, itemId:?int}> $lines
      *        one entry per discount line: one, or two (untaxed first) when the qualifying lines mix tax treatments;
      *        base, amount and countedLines above are their totals
-     * @param array{taxed:int, base:string, amount:string, countedLines:int, description:string, itemId:?int}|null $freePlan
-     *        the free base plan line written, or that a dry run would write; it is not in $lines or
-     *        the totals above, so they stay the percentage discount's alone
      */
     public function __construct(
         public readonly string $status,
@@ -36,7 +33,6 @@ final class DiscountOutcome
         public readonly int $countedLines,
         public readonly ?int $itemId,
         public readonly array $lines = [],
-        public readonly ?array $freePlan = null,
     ) {
     }
 

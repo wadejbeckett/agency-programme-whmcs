@@ -10,7 +10,7 @@ namespace AgencyDiscount;
 final class Module
 {
     public const NAME = 'agencydiscount';
-    public const VERSION = '0.4.0';
+    public const VERSION = '0.3.0';
     /** Rows removed per DELETE while pruning the change log. */
     public const PRUNE_BATCH = 1000;
 
@@ -78,11 +78,6 @@ final class Module
             ]);
         }
         return $total;
-    }
-
-    public function freeBasePlan(): FreeBasePlan
-    {
-        return new FreeBasePlan($this->repo, $this->config);
     }
 
     public function discounter(): InvoiceDiscounter

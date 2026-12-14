@@ -172,7 +172,7 @@ final class AgencyTabTest extends TestCase
         self::assertGreaterThan(40, count($keys));
         $source = (string) file_get_contents(dirname(__DIR__, 2) . '/modules/addons/agencydiscount/lib/Admin/AgencyTab.php');
         preg_match_all("/Page::lang\\('([a-z_]+)'\\)/", $source, $m);
-        self::assertSame([], array_diff(array_unique($m[1]), array_merge($keys, ['col_tier', 'col_spend', 'col_to_next', 'profile_approved_by', 'profile_note', 'profile_free', 'profile_free_none', 'never', 'next_invoice_none', 'no_tiers_for'])), 'every key the view uses exists');
+        self::assertSame([], array_diff(array_unique($m[1]), array_merge($keys, ['col_tier', 'col_spend', 'col_to_next', 'profile_approved_by', 'profile_note', 'never', 'next_invoice_none', 'no_tiers_for'])), 'every key the view uses exists');
         self::assertSame([], array_diff(['agency_no_date', 'agency_approved_unknown', 'agency_state_no_line'], $keys));
         self::assertDoesNotMatchRegularExpression("/'<h4>[A-Z]/", $source, 'no hard-coded heading');
     }

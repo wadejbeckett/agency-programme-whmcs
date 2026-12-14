@@ -6,10 +6,10 @@ declare(strict_types=1);
 
 namespace AgencyDiscount;
 
-/** DDL for the module's tables (MySQL/MariaDB dialect). */
+/** DDL for the module's three tables (MySQL/MariaDB dialect). */
 final class Schema
 {
-    public const TABLES = ['mod_agencydiscount_clients', 'mod_agencydiscount_log', 'mod_agencydiscount_invoices', 'mod_agencydiscount_free_plans'];
+    public const TABLES = ['mod_agencydiscount_clients', 'mod_agencydiscount_log', 'mod_agencydiscount_invoices'];
 
     private const CLIENTS = <<<'SQL'
 CREATE TABLE IF NOT EXISTS mod_agencydiscount_clients (
@@ -63,15 +63,6 @@ CREATE TABLE IF NOT EXISTS mod_agencydiscount_invoices (
 ) DEFAULT CHARSET=utf8mb4
 SQL;
 
-    /** Each agency's one free base plan site: one row per agency, so a second site cannot be chosen. */
-    private const FREE_PLANS = <<<'SQL'
-CREATE TABLE IF NOT EXISTS mod_agencydiscount_free_plans (
-  client_id INT NOT NULL PRIMARY KEY,
-  service_id INT NOT NULL,
-  updated_at DATETIME NOT NULL
-) DEFAULT CHARSET=utf8mb4
-SQL;
-
     /**
      * 0.2.1 lets an invoice hold one record per discount line (a taxed and an untaxed one). The unique
      * (invoice_id, line) key keeps the first-writer-wins claim on line 0 that the invoice_id primary key gave.
@@ -98,14 +89,6 @@ SQL;
         }
     }
 
-    /** Creates the free plans table when it is not there: the 0.4.0 upgrade step, run early by a Settings save that names a base plan product. */
-    public static function ensureFreePlans(Repository $repo): void
-    {
-        if (!$repo->hasColumn('mod_agencydiscount_free_plans', 'service_id')) {
-            $repo->execute(self::FREE_PLANS);
-        }
-    }
-
     public static function uninstall(Repository $repo): void
     {
         foreach (self::dropStatements() as $sql) {
@@ -116,7 +99,7 @@ SQL;
     /** @return list<string> */
     public static function createStatements(): array
     {
-        return [self::CLIENTS, self::LOG, self::INVOICES, self::FREE_PLANS];
+        return [self::CLIENTS, self::LOG, self::INVOICES];
     }
 
     /**
@@ -148,13 +131,6 @@ SQL;
                 'sentence' => 'index idx_client (client_id) added to mod_agencydiscount_invoices',
                 'statements' => [self::INVOICES_0_3_0_INDEX],
                 'unless' => ['index', self::INVOICES_TABLE, self::CLIENT_INDEX],
-            ];
-        }
-        if (version_compare($from, '0.4.0', '<')) {
-            $steps[] = [
-                'sentence' => 'table mod_agencydiscount_free_plans added (each agency\'s free base plan site)',
-                'statements' => [self::FREE_PLANS],
-                'unless' => ['column', 'mod_agencydiscount_free_plans', 'service_id'],
             ];
         }
         return $steps;

@@ -291,9 +291,7 @@ final class OverviewTest extends TestCase
         self::assertStringContainsString('<a class="list-group-item" ' . $link . '>Add-on ids not found in WHMCS: 888.</a>', $html);
         self::assertStringContainsString('<a class="list-group-item" ' . $link . '>Tiers are configured for USD, which is not a WHMCS currency.</a>', $html);
         self::assertStringContainsString('EUR has no tiers: 1 approved agency gets no discount.', $html);
-        $html = $this->render([], ['free_base_product' => '999']);
-        self::assertStringContainsString('<a class="list-group-item" ' . $link . '>Free base plan product not found in WHMCS: 999. Each agency&#039;s free site bills in full until a product WHMCS has is chosen.</a>', $html);
-        $clean = $this->render([], ['products' => '113', 'free_base_product' => '113']);
+        $clean = $this->render([], ['products' => '113']);
         self::assertStringNotContainsString('not found in WHMCS', $clean);
         self::assertStringNotContainsString('not a WHMCS currency', $clean);
     }
