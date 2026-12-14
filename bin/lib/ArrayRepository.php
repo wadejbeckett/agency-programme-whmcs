@@ -45,10 +45,6 @@ class ArrayRepository implements Repository
     public array $settings = [];
     /** @var array<int, int> admin id => role id */
     public array $admins = [];
-    /** @var array<int, int> client id => the service chosen as its free base plan site */
-    public array $freeServices = [];
-    /** @var array<string, array<string, string>> "productId:currencyId" => cycle => price, as WHMCS stores it (-1.00 for a cycle not offered) */
-    public array $prices = [];
 
     /** @var array<int, array{gid:int, name:string}> */
     private array $products = [];
@@ -228,26 +224,6 @@ class ArrayRepository implements Repository
         if (isset($this->agencies[$clientId])) {
             $this->agencies[$clientId] = $calculation + $this->agencies[$clientId];
         }
-    }
-
-    public function freeBaseService(int $clientId): ?int
-    {
-        return $this->freeServices[$clientId] ?? null;
-    }
-
-    public function saveFreeBaseService(int $clientId, ?int $serviceId, string $updatedAt): void
-    {
-        if ($serviceId === null) {
-            unset($this->freeServices[$clientId]);
-        } else {
-            $this->freeServices[$clientId] = $serviceId;
-        }
-    }
-
-    public function productPrice(int $productId, int $currencyId, string $billingCycle): ?string
-    {
-        $price = $this->prices[$productId . ':' . $currencyId][$billingCycle] ?? null;
-        return $price === null || bccomp($price, '0', 2) < 0 ? null : bcadd($price, '0', 2);
     }
 
     public function log(array $event): void
@@ -442,7 +418,7 @@ class ArrayRepository implements Repository
         return false;
     }
 
-    /** True for a column named in $columns ("table.column") or added by an executed ALTER TABLE or CREATE TABLE statement. */
+    /** True for a column named in $columns ("table.column") or added by an executed ALTER TABLE statement. */
     public function hasColumn(string $table, string $column): bool
     {
         if (in_array($table . '.' . $column, $this->columns, true)) {
@@ -450,9 +426,6 @@ class ArrayRepository implements Repository
         }
         foreach ($this->executed as $sql) {
             if (str_starts_with($sql, 'ALTER TABLE ' . $table . ' ') && preg_match('/ADD COLUMN ' . preg_quote($column, '/') . '\b/', $sql) === 1) {
-                return true;
-            }
-            if (str_starts_with($sql, 'CREATE TABLE IF NOT EXISTS ' . $table . ' ') && preg_match('/^\s+' . preg_quote($column, '/') . '\b/m', $sql) === 1) {
                 return true;
             }
         }

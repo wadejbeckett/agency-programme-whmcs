@@ -39,7 +39,6 @@ final class Config
         'delete_data' => '',
         'activity_log' => 'on',
         'log_retention_months' => '24',
-        'free_base_product' => '',
     ];
 
     /**
@@ -63,7 +62,6 @@ final class Config
         public readonly bool $activityLog,
         public readonly int $logRetentionMonths,
         public readonly array $missingKeys = [],
-        public readonly ?int $freeBaseProductId = null,
     ) {
     }
 
@@ -117,13 +115,6 @@ final class Config
             $problems[] = 'statuses: at least one status is required';
         }
 
-        // The agency's one free base plan: one product id, or empty for none.
-        $freeBase = self::ids('free_base_product', $s['free_base_product'], $problems);
-        // One id, not a list: a comma is a problem even where the list reader would drop it (",", "113,").
-        if (count($freeBase) > 1 || str_contains($s['free_base_product'], ',')) {
-            $problems[] = 'free_base_product: one product only';
-        }
-
         $description = trim($s['description']);
         if ($description === '') {
             $problems[] = 'description: must not be empty';
@@ -147,7 +138,6 @@ final class Config
             self::yesNo($s['activity_log'], true),
             self::retentionMonths($s['log_retention_months']),
             $missing,
-            $freeBase[0] ?? null,
         );
     }
 

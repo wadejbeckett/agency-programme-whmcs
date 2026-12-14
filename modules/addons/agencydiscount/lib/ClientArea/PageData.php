@@ -98,7 +98,6 @@ final class PageData
             'nextInvoiceText' => $nextInvoiceText,
             'savedThisYear' => Html::money($currency, $module->repo->appliedDiscountTotal($clientId, $year . '-01-01')),
             'savedLabel' => sprintf($text['saved'], $year),
-            'freeSite' => $module->freeBasePlan()->siteLabel($clientId),
             'noTiersText' => sprintf($text['no_tiers_currency'], $currency),
             'startsText' => $status->startsOn() === null ? '' : sprintf($text['starts_line'], (string) $status->startsOn()),
             'dryRun' => $config->dryRun,

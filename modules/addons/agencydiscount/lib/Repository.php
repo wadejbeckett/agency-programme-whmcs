@@ -84,19 +84,6 @@ interface Repository
      */
     public function saveCalculation(int $clientId, array $calculation): void;
 
-    /** The service an agency chose as its one free base plan site, or null. */
-    public function freeBaseService(int $clientId): ?int;
-
-    /** Stores the agency's free base plan site, replacing any earlier one; null removes it. */
-    public function saveFreeBaseService(int $clientId, ?int $serviceId, string $updatedAt): void;
-
-    /**
-     * A product's price for one billing period of a cycle ('Monthly' … 'Triennially') in a currency,
-     * from WHMCS's own product pricing; null when the cycle has no price there (WHMCS stores -1 for a
-     * cycle that is not offered) or the cycle is not a recurring one.
-     */
-    public function productPrice(int $productId, int $currencyId, string $billingCycle): ?string;
-
     /** @param LogEvent $event */
     public function log(array $event): void;
 
